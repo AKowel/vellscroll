@@ -82,3 +82,55 @@ public enum ScrollPolicy {
             invertHorizontal: shouldInvertHorizontal(source: source, settings: settings))
     }
 }
+
+/// Which way content actually moves, once the system setting and Vellscroll's
+/// inversion are both taken into account.
+public enum ScrollDirection: String, Sendable, Equatable {
+    /// Content follows your fingers, the way a phone works.
+    case natural
+    /// The wheel moves the view, the way it always did.
+    case traditional
+
+    public var title: String {
+        switch self {
+        case .natural:     return "natural"
+        case .traditional: return "traditional"
+        }
+    }
+}
+
+/// Resolves what a device really does.
+///
+/// This matters because Vellscroll only ever *flips* — it has no absolute
+/// setting of its own. The same configuration produces opposite results
+/// depending on the system's own "natural scrolling" switch, so the app has to
+/// read that to describe itself honestly.
+public enum EffectiveDirection {
+
+    public static func resolve(source: ScrollSource,
+                               systemNatural: Bool,
+                               settings: ScrollSettings) -> ScrollDirection {
+        let base: ScrollDirection = systemNatural ? .natural : .traditional
+        let inverted = ScrollPolicy.shouldInvertVertical(source: source, settings: settings)
+        guard inverted else { return base }
+        return base == .natural ? .traditional : .natural
+    }
+
+    /// The arrangement most people are after: a trackpad that behaves like a
+    /// phone, and a mouse wheel that behaves like a mouse wheel.
+    public static func isConventional(systemNatural: Bool,
+                                      settings: ScrollSettings) -> Bool {
+        resolve(source: .trackpad, systemNatural: systemNatural, settings: settings) == .natural
+            && resolve(source: .mouse, systemNatural: systemNatural, settings: settings) == .traditional
+    }
+
+    /// Settings that produce the conventional arrangement for a given system
+    /// switch — so the app can offer to fix itself in one click.
+    public static func conventionalSettings(systemNatural: Bool,
+                                            keepingHorizontal horizontal: Bool = false) -> ScrollSettings {
+        // Invert whichever device the system setting is currently wrong for.
+        ScrollSettings(invertMouse: systemNatural,
+                       invertTrackpad: !systemNatural,
+                       invertHorizontal: horizontal)
+    }
+}

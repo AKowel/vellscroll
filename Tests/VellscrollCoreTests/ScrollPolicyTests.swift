@@ -77,3 +77,53 @@ struct ScrollPolicyTests {
         #expect(try JSONDecoder().decode(ScrollSettings.self, from: data) == s)
     }
 }
+
+@Suite("Effective direction")
+struct EffectiveDirectionTests {
+
+    @Test("with the system set to natural, the default gives phone-like trackpad and classic mouse")
+    func defaultWithNaturalOn() {
+        let s = ScrollSettings.standard
+        #expect(EffectiveDirection.resolve(source: .trackpad, systemNatural: true, settings: s) == .natural)
+        #expect(EffectiveDirection.resolve(source: .mouse, systemNatural: true, settings: s) == .traditional)
+        #expect(EffectiveDirection.isConventional(systemNatural: true, settings: s))
+    }
+
+    /// The trap: Vellscroll only flips, so the same settings invert wholesale
+    /// when the system switch changes underneath them.
+    @Test("the same settings give the opposite result if the system switch is off")
+    func defaultWithNaturalOff() {
+        let s = ScrollSettings.standard
+        #expect(EffectiveDirection.resolve(source: .trackpad, systemNatural: false, settings: s) == .traditional)
+        #expect(EffectiveDirection.resolve(source: .mouse, systemNatural: false, settings: s) == .natural)
+        #expect(!EffectiveDirection.isConventional(systemNatural: false, settings: s),
+                "this is exactly backwards and the app must be able to say so")
+    }
+
+    @Test("the suggested fix produces the conventional arrangement either way")
+    func suggestedFixAlwaysWorks() {
+        for systemNatural in [true, false] {
+            let fixed = EffectiveDirection.conventionalSettings(systemNatural: systemNatural)
+            #expect(EffectiveDirection.isConventional(systemNatural: systemNatural, settings: fixed),
+                    "failed for systemNatural=\(systemNatural)")
+            #expect(EffectiveDirection.resolve(source: .trackpad, systemNatural: systemNatural,
+                                               settings: fixed) == .natural)
+            #expect(EffectiveDirection.resolve(source: .mouse, systemNatural: systemNatural,
+                                               settings: fixed) == .traditional)
+        }
+    }
+
+    @Test("the suggested fix preserves the horizontal preference")
+    func fixKeepsHorizontal() {
+        #expect(EffectiveDirection.conventionalSettings(systemNatural: true,
+                                                        keepingHorizontal: true).invertHorizontal)
+        #expect(!EffectiveDirection.conventionalSettings(systemNatural: true).invertHorizontal)
+    }
+
+    @Test("inverting both devices flips both, never just one")
+    func invertingBoth() {
+        let both = ScrollSettings(invertMouse: true, invertTrackpad: true)
+        #expect(EffectiveDirection.resolve(source: .trackpad, systemNatural: true, settings: both) == .traditional)
+        #expect(EffectiveDirection.resolve(source: .mouse, systemNatural: true, settings: both) == .traditional)
+    }
+}

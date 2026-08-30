@@ -44,6 +44,29 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
 
         let settings = SettingsStore.shared.settings
+        let systemNatural = SystemScroll.isNaturalOn
+
+        // Lead with what each device actually does. "Invert mouse wheel" is a
+        // description of the mechanism; people care about the outcome, and the
+        // outcome depends on a system switch Vellscroll does not control.
+        let trackpadNow = EffectiveDirection.resolve(source: .trackpad,
+                                                     systemNatural: systemNatural,
+                                                     settings: settings)
+        let mouseNow = EffectiveDirection.resolve(source: .mouse,
+                                                  systemNatural: systemNatural,
+                                                  settings: settings)
+
+        addReadout(to: menu, "Trackpad scrolls \(trackpadNow.title)")
+        addReadout(to: menu, "Mouse scrolls \(mouseNow.title)")
+
+        if !EffectiveDirection.isConventional(systemNatural: systemNatural, settings: settings) {
+            let fix = NSMenuItem(title: "Use natural trackpad, classic mouse",
+                                 action: #selector(applyConventional), keyEquivalent: "")
+            fix.target = self
+            menu.addItem(fix)
+        }
+
+        menu.addItem(.separator())
 
         let heading = NSMenuItem(title: "Invert scrolling for", action: nil, keyEquivalent: "")
         heading.isEnabled = false
@@ -82,6 +105,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         addQuit(to: menu)
     }
 
+    /// A non-clickable informational row.
+    private func addReadout(to menu: NSMenu, _ title: String) {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        menu.addItem(item)
+    }
+
     private func add(to menu: NSMenu, title: String, on: Bool, action: Selector) {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = self
@@ -96,6 +126,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     // MARK: Actions
+
+    /// One click back to the arrangement most people want, whichever way the
+    /// system switch happens to be set.
+    @objc private func applyConventional() {
+        let horizontal = SettingsStore.shared.settings.invertHorizontal
+        let fixed = EffectiveDirection.conventionalSettings(
+            systemNatural: SystemScroll.isNaturalOn, keepingHorizontal: horizontal)
+        SettingsStore.shared.update { $0 = fixed }
+    }
 
     @objc private func toggleMouse() {
         SettingsStore.shared.update { $0.invertMouse.toggle() }
