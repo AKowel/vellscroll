@@ -1,0 +1,89 @@
+import AppKit
+import CoreGraphics
+import IOKit.hid
+import VellscrollCore
+
+/// Reports whether Vellscroll is actually doing anything.
+///
+/// Every failure here is silent by nature: a missing permission, a refused
+/// event tap, or a system setting that makes the configuration a no-op all look
+/// identical from the outside — scrolling simply behaves normally.
+@MainActor
+enum Diagnostics {
+
+    static var logURL: URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory,
+                                                  in: .userDomainMask).first,
+              let bundleID = Bundle.main.bundleIdentifier else { return nil }
+        let dir = base.appendingPathComponent(bundleID, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("diagnostics.txt")
+    }
+
+    @discardableResult
+    static func run() -> String {
+        var out: [String] = []
+        func line(_ s: String) { out.append(s) }
+
+        let settings = SettingsStore.shared.settings
+        let systemNatural = SystemScroll.isNaturalOn
+
+        line("Vellscroll diagnostics")
+        line("bundle: \(Bundle.main.bundleIdentifier ?? "?")")
+        line("path:   \(Bundle.main.bundlePath)")
+        line("")
+        line("PERMISSION")
+        line("  Accessibility:    \(AccessibilityPermission.isTrusted ? "granted" : "NOT granted")")
+        // Event taps that observe input often require Input Monitoring as well
+        // as Accessibility, and the two are separate lists in System Settings.
+        let listen = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)
+        let listenName: String
+        switch listen {
+        case kIOHIDAccessTypeGranted: listenName = "granted"
+        case kIOHIDAccessTypeDenied:  listenName = "DENIED"
+        default:                      listenName = "not yet requested"
+        }
+        line("  Input Monitoring: \(listenName)")
+        line("    (without it the event tap cannot be created at all)")
+        line("")
+        line("SETTINGS")
+        line("  invert mouse:      \(settings.invertMouse)")
+        line("  invert trackpad:   \(settings.invertTrackpad)")
+        line("  invert horizontal: \(settings.invertHorizontal)")
+        line("  is no-op:          \(settings.isNoOp)")
+        line("")
+        line("SYSTEM")
+        line("  macOS natural scrolling: \(systemNatural ? "ON" : "OFF")")
+        line("")
+        line("EFFECTIVE RESULT")
+        line("  trackpad scrolls: \(EffectiveDirection.resolve(source: .trackpad, systemNatural: systemNatural, settings: settings).title)")
+        line("  mouse scrolls:    \(EffectiveDirection.resolve(source: .mouse, systemNatural: systemNatural, settings: settings).title)")
+        line("")
+        line("EVENT TAP")
+        line("  created: \(ScrollTap.shared.isRunning)")
+        line("  enabled: \(ScrollTap.shared.isEnabled)")
+        let c = ScrollTap.shared.eventCounts
+        line("  scroll events seen:    \(c.seen)")
+        line("  events actually flipped: \(c.flipped)")
+        line("  last event was:        \(c.lastContinuous ? "continuous (trackpad)" : "discrete (mouse wheel)")")
+        let d = ScrollTap.shared.lastDeltas
+        line("  last event line delta:  \(d.lineIn) -> \(d.lineOut)")
+        line("  last event point delta: \(d.pointIn) -> \(d.pointOut)")
+        if d.lineIn != 0 && (d.lineIn == d.lineOut || d.pointIn == d.pointOut) {
+            line("  -> WARNING: a delta was not actually inverted")
+        }
+        if c.seen == 0 {
+            line("  -> tap is installed but no scroll events reached it")
+        }
+        if !ScrollTap.shared.isRunning {
+            line("  -> NOT INTERCEPTING. Causes, in order of likelihood:")
+            line("     1. Accessibility not granted to THIS bundle")
+            line("     2. Both invert switches off (nothing to do)")
+            line("     3. CGEvent.tapCreate refused")
+        }
+
+        let text = out.joined(separator: "\n") + "\n"
+        if let url = logURL { try? text.write(to: url, atomically: true, encoding: .utf8) }
+        return text
+    }
+}

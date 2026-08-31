@@ -25,9 +25,21 @@ for arg in "$@"; do
   esac
 done
 
-echo "==> Building ($CONFIG)"
-swift build -c "$CONFIG" --package-path "$ROOT"
-BIN="$(swift build -c "$CONFIG" --package-path "$ROOT" --show-bin-path)/$APP_NAME"
+# Release builds are universal. A release that only runs on Apple silicon
+# would strand every Intel Mac, and the download page promises both.
+# macOS ships bash 3.2, where expanding an empty array under `set -u` is an
+# error — so build the flags as a plain string rather than an array.
+ARCH_FLAGS=""
+LABEL="$CONFIG"
+if [[ "$CONFIG" == "release" ]]; then
+  ARCH_FLAGS="--arch arm64 --arch x86_64"
+  LABEL="$CONFIG, universal"
+fi
+
+echo "==> Building ($LABEL)"
+# Unquoted on purpose: these are separate arguments, not one.
+swift build -c "$CONFIG" --package-path "$ROOT" $ARCH_FLAGS
+BIN="$(swift build -c "$CONFIG" --package-path "$ROOT" $ARCH_FLAGS --show-bin-path)/$APP_NAME"
 
 APP="$ROOT/build/$APP_NAME.app"
 echo "==> Assembling $APP"
@@ -97,6 +109,7 @@ fi
 
 echo
 echo "Built: $APP"
+echo "    architectures: $(lipo -archs "$APP/Contents/MacOS/$APP_NAME")"
 codesign -dv "$APP" 2>&1 | sed 's/^/    /'
 
 cat <<'NOTE'

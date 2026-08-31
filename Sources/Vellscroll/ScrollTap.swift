@@ -23,6 +23,7 @@ final class ScrollTap {
     private var source: CFRunLoopSource?
 
     var isRunning: Bool { TapRuntime.hasTap }
+    var isEnabled: Bool { TapRuntime.isEnabled }
 
     func start() {
         guard !TapRuntime.hasTap,
@@ -60,6 +61,19 @@ final class ScrollTap {
         SettingsStore.shared.settings.isNoOp ? stop() : start()
     }
 
+    /// Snapshot of what the tap has actually handled.
+    var eventCounts: (seen: Int, flipped: Int, lastContinuous: Bool) {
+        let c = TapRuntime.counts.withLock { $0 }
+        return (c.seen, c.flipped, c.lastWasContinuous)
+    }
+
+    /// Before/after deltas of the most recent event, to confirm the flip is
+    /// coherent across all three encodings rather than only one.
+    var lastDeltas: (lineIn: Int, pointIn: Int, lineOut: Int, pointOut: Int) {
+        let c = TapRuntime.counts.withLock { $0 }
+        return (c.lastLineIn, c.lastPointIn, c.lastLineOut, c.lastPointOut)
+    }
+
     private func publishSettings() {
         // Read on the actor first: `withLock`'s closure is Sendable and cannot
         // reach main-actor state from inside.
@@ -77,6 +91,19 @@ private enum TapRuntime {
     /// the reasoning that produces real races.
     static let settings = OSAllocatedUnfairLock(initialState: ScrollSettings.standard)
 
+    /// Counters, so "is it actually doing anything" is answerable rather than
+    /// inferred. Every failure mode here is otherwise invisible.
+    struct Counts: Sendable {
+        var seen = 0
+        var flipped = 0
+        var lastWasContinuous = false
+        var lastLineIn = 0
+        var lastPointIn = 0
+        var lastLineOut = 0
+        var lastPointOut = 0
+    }
+    static let counts = OSAllocatedUnfairLock(initialState: Counts())
+
     /// `CFMachPort` is not `Sendable`. It is created and destroyed only on the
     /// main actor during start/stop, and read from the callback solely to
     /// re-enable a tap the system just disabled — a single pointer read of a
@@ -84,6 +111,13 @@ private enum TapRuntime {
     nonisolated(unsafe) private static var tap: CFMachPort?
 
     static var hasTap: Bool { tap != nil }
+
+    /// A tap can exist yet be disabled — the system switches one off if it is
+    /// too slow, and it starts disabled if creation half-succeeded.
+    static var isEnabled: Bool {
+        guard let tap else { return false }
+        return CGEvent.tapIsEnabled(tap: tap)
+    }
 
     static func setTap(_ port: CFMachPort) { tap = port }
 
@@ -104,10 +138,27 @@ private enum TapRuntime {
         let isContinuous = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
         let current = settings.withLock { $0 }
         let decision = ScrollPolicy.decide(isContinuous: isContinuous, settings: current)
+
+        counts.withLock {
+            $0.seen += 1
+            $0.lastWasContinuous = isContinuous
+            if !decision.isIdentity { $0.flipped += 1 }
+        }
+
         guard !decision.isIdentity else { return }
+
+        let beforeLine = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
+        let beforePoint = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
 
         if decision.invertVertical { negate(event, axis: 1) }
         if decision.invertHorizontal { negate(event, axis: 2) }
+
+        let afterLine = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
+        let afterPoint = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
+        counts.withLock {
+            $0.lastLineIn = Int(beforeLine);  $0.lastPointIn = Int(beforePoint)
+            $0.lastLineOut = Int(afterLine);  $0.lastPointOut = Int(afterPoint)
+        }
     }
 
     /// A scroll event carries the same movement in three parallel encodings —
@@ -121,9 +172,18 @@ private enum TapRuntime {
         let fixed: CGEventField = axis == 1 ? .scrollWheelEventFixedPtDeltaAxis1
                                             : .scrollWheelEventFixedPtDeltaAxis2
 
-        event.setIntegerValueField(line, value: -event.getIntegerValueField(line))
-        event.setIntegerValueField(point, value: -event.getIntegerValueField(point))
-        event.setDoubleValueField(fixed, value: -event.getDoubleValueField(fixed))
+        // Read all three BEFORE writing any of them. Setting one delta makes
+        // CoreGraphics recompute the others, so interleaving reads and writes
+        // negates the already-negated values — the line delta ends up flipped
+        // while point and fixed are flipped back. Most apps read the point
+        // delta, so the visible result is nothing happening at all.
+        let lineValue = event.getIntegerValueField(line)
+        let pointValue = event.getIntegerValueField(point)
+        let fixedValue = event.getDoubleValueField(fixed)
+
+        event.setIntegerValueField(line, value: -lineValue)
+        event.setIntegerValueField(point, value: -pointValue)
+        event.setDoubleValueField(fixed, value: -fixedValue)
     }
 }
 
