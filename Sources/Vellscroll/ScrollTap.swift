@@ -74,6 +74,19 @@ final class ScrollTap {
         return (c.lastLineIn, c.lastPointIn, c.lastLineOut, c.lastPointOut)
     }
 
+    var recentEvents: [String] { TapRuntime.counts.withLock { $0.recent } }
+    var transitions: [String] { TapRuntime.counts.withLock { $0.transitions } }
+
+    var perDevice: (trackpad: Int, mouse: Int) {
+        let c = TapRuntime.counts.withLock { $0 }
+        return (c.trackpadEvents, c.mouseEvents)
+    }
+
+    var health: (timeouts: Int, userInput: Int, phase: Int, momentum: Int) {
+        let c = TapRuntime.counts.withLock { $0 }
+        return (c.disabledByTimeout, c.disabledByUserInput, c.lastScrollPhase, c.lastMomentumPhase)
+    }
+
     private func publishSettings() {
         // Read on the actor first: `withLock`'s closure is Sendable and cannot
         // reach main-actor state from inside.
@@ -101,8 +114,32 @@ private enum TapRuntime {
         var lastPointIn = 0
         var lastLineOut = 0
         var lastPointOut = 0
+        /// The system disables a tap it considers too slow. Each disable is a
+        /// visible gap where scrolling stops responding entirely.
+        var disabledByTimeout = 0
+        var disabledByUserInput = 0
+        /// Phase fields, which is where device switches show up.
+        var lastScrollPhase = 0
+        var lastMomentumPhase = 0
+        /// A short history, so the moment of switching devices is visible
+        /// rather than inferred. Momentum from a trackpad flick continuing
+        /// after the mouse is touched is the leading theory for the stall.
+        var recent: [String] = []
+        /// Only device switches, with the gap before them. A long gap here is
+        /// the stall, and tells us whether it is something Vellscroll causes
+        /// or simply how long the hardware takes to hand over.
+        var transitions: [String] = []
+        var lastEventAt: Date?
+        var lastKindContinuous: Bool?
+        /// Per-device totals, which a short ring buffer cannot flush away.
+        var trackpadEvents = 0
+        var mouseEvents = 0
     }
     static let counts = OSAllocatedUnfairLock(initialState: Counts())
+
+    /// Read once at startup, not per event.
+    nonisolated(unsafe) static let verbose =
+        UserDefaults.standard.bool(forKey: "vellscroll.verbose")
 
     /// `CFMachPort` is not `Sendable`. It is created and destroyed only on the
     /// main actor during start/stop, and read from the callback solely to
@@ -139,10 +176,38 @@ private enum TapRuntime {
         let current = settings.withLock { $0 }
         let decision = ScrollPolicy.decide(isContinuous: isContinuous, settings: current)
 
+        let phase = event.getIntegerValueField(.scrollWheelEventScrollPhase)
+        let momentum = event.getIntegerValueField(.scrollWheelEventMomentumPhase)
         counts.withLock {
             $0.seen += 1
             $0.lastWasContinuous = isContinuous
+            $0.lastScrollPhase = Int(phase)
+            $0.lastMomentumPhase = Int(momentum)
             if !decision.isIdentity { $0.flipped += 1 }
+
+            if isContinuous { $0.trackpadEvents += 1 } else { $0.mouseEvents += 1 }
+
+            // Verbose history is opt-in. Building strings and reading the clock
+            // on every scroll event is fine while debugging and pure waste in a
+            // shipped build — this is the hottest path in the app.
+            //   defaults write com.vellund.Vellscroll vellscroll.verbose -bool true
+            if TapRuntime.verbose {
+                let kind = isContinuous ? "trackpad" : "mouse   "
+                let flip = decision.isIdentity ? "pass" : "FLIP"
+                $0.recent.append("\(kind) phase=\(phase) momentum=\(momentum) \(flip)")
+                if $0.recent.count > 12 { $0.recent.removeFirst() }
+
+                let now = Date()
+                let gapMs = $0.lastEventAt.map { Int(now.timeIntervalSince($0) * 1000) } ?? -1
+                if let previous = $0.lastKindContinuous, previous != isContinuous {
+                    let from = previous ? "trackpad" : "mouse"
+                    let to = isContinuous ? "trackpad" : "mouse"
+                    $0.transitions.append("\(from) -> \(to)   gap \(gapMs)ms")
+                    if $0.transitions.count > 10 { $0.transitions.removeFirst() }
+                }
+                $0.lastEventAt = now
+                $0.lastKindContinuous = isContinuous
+            }
         }
 
         guard !decision.isIdentity else { return }
@@ -189,7 +254,12 @@ private enum TapRuntime {
 
 private let scrollTapCallback: CGEventTapCallBack = { _, type, event, _ in
     switch type {
-    case .tapDisabledByTimeout, .tapDisabledByUserInput:
+    case .tapDisabledByTimeout:
+        TapRuntime.counts.withLock { $0.disabledByTimeout += 1 }
+        TapRuntime.reenable()
+        return nil
+    case .tapDisabledByUserInput:
+        TapRuntime.counts.withLock { $0.disabledByUserInput += 1 }
         TapRuntime.reenable()
         return nil
     case .scrollWheel:

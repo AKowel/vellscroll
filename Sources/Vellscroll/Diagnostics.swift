@@ -72,6 +72,25 @@ enum Diagnostics {
         if d.lineIn != 0 && (d.lineIn == d.lineOut || d.pointIn == d.pointOut) {
             line("  -> WARNING: a delta was not actually inverted")
         }
+        let h = ScrollTap.shared.health
+        line("  disabled by timeout:    \(h.timeouts)   <- each one is a visible stall")
+        line("  disabled by user input: \(h.userInput)")
+        line("  last scroll phase:      \(h.phase)")
+        line("  last momentum phase:    \(h.momentum)")
+        let pd = ScrollTap.shared.perDevice
+        line("  from trackpad (continuous): \(pd.trackpad)")
+        line("  from mouse (discrete):      \(pd.mouse)")
+        if pd.trackpad == 0 && pd.mouse > 0 {
+            line("  -> NO trackpad events have reached the tap at all")
+        }
+        line("")
+        line("DEVICE SWITCHES (the gap is the stall)")
+        let t = ScrollTap.shared.transitions
+        if t.isEmpty { line("  none recorded yet") }
+        for e in t { line("  \(e)") }
+        line("")
+        line("RECENT EVENTS (oldest first)")
+        for e in ScrollTap.shared.recentEvents { line("  \(e)") }
         if c.seen == 0 {
             line("  -> tap is installed but no scroll events reached it")
         }
